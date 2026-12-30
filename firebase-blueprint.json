@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public member profile stored in users/{uid} without PII (no email/phone). Admin status is verified via Firebase Auth token email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "fullName": { "type": "string", "description": "Member display full name (1-80 chars)." },
+        "username": { "type": "string", "description": "Unique display username preserving case (3-30 chars)." },
+        "usernameLower": { "type": "string", "description": "Lowercase username for case-insensitive uniqueness." },
+        "profilePic": { "type": "string", "description": "HTTPS URL or compressed JPEG/PNG/WebP data URI avatar." },
+        "bio": { "type": "string", "description": "Short member biography (max 300 chars)." },
+        "instagramLink": { "type": "string", "description": "Member Instagram profile URL (optional)." },
+        "telegramLink": { "type": "string", "description": "Member Telegram profile URL (optional)." },
+        "blocked": { "type": "boolean", "description": "Whether member is blocked by Admin." },
+        "role": { "type": "string", "enum": ["user", "admin"], "description": "Display role managed by Admin." },
+        "canUploadContent": { "type": "boolean", "description": "Granted exclusively by hbpoint9@gmail.com to upload movies, anime, series & episodes." },
+        "canEditContent": { "type": "boolean", "description": "Granted exclusively by hbpoint9@gmail.com to edit catalog content & episodes." },
+        "canDeleteContent": { "type": "boolean", "description": "Granted exclusively by hbpoint9@gmail.com to delete catalog content & episodes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of registration (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update (FieldValue.serverTimestamp())." }
+      },
+      "required": ["uid", "fullName", "username", "usernameLower", "blocked", "role", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic case-insensitive username reservation document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner UID claiming this username." },
+        "usernameLower": { "type": "string", "description": "Lowercase username matching document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["uid", "usernameLower", "createdAt"]
+    },
+    "MediaContent": {
+      "title": "MediaContent",
+      "description": "Movie, Anime, or Web Series catalog item.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Title of the movie, anime, or web series." },
+        "type": { "type": "string", "enum": ["movie", "anime", "web_series"], "description": "Content format type." },
+        "posterUrl": { "type": "string", "description": "Poster image HTTPS URL." },
+        "bannerUrl": { "type": "string", "description": "Optional widescreen banner HTTPS URL." },
+        "description": { "type": "string", "description": "Full synopsis/description." },
+        "releaseYear": { "type": "integer", "description": "Release year (1900-2100)." },
+        "genre": { "type": "string", "description": "Comma-separated genre tags." },
+        "duration": { "type": "string", "description": "Movie length (e.g. '2h 10m') or series runtime label." },
+        "category": {
+          "type": "string",
+          "description": "Primary catalog category name (1-50 chars, managed dynamically via /categories/{categoryId})."
+        },
+        "streamUrl": { "type": "string", "description": "Authorized streaming URL for movies." },
+        "downloadUrl": { "type": "string", "description": "Authorized unique download URL for movies." },
+        "downloadLinks": {
+          "type": "object",
+          "description": "Optional quality-to-URL map with keys among 360p, 480p, 720p, 1080p, 4K.",
+          "properties": {
+            "360p": { "type": "string" },
+            "480p": { "type": "string" },
+            "720p": { "type": "string" },
+            "1080p": { "type": "string" },
+            "4K": { "type": "string" }
+          }
+        },
+        "featured": { "type": "boolean", "description": "Highlight in hero featured banner." },
+        "trending": { "type": "boolean", "description": "Show in Trending Movies rail." },
+        "popular": { "type": "boolean", "description": "Show in Popular Content rail." },
+        "createdBy": { "type": "string", "description": "Admin UID that created this document." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["title", "type", "posterUrl", "description", "releaseYear", "genre", "duration", "category", "streamUrl", "downloadUrl", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Season": {
+      "title": "Season",
+      "description": "Season belonging to an Anime or Web Series content document.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "description": "Parent content document ID." },
+        "seasonNumber": { "type": "integer", "description": "1-based season number." },
+        "seasonTitle": { "type": "string", "description": "Optional season subtitle." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["contentId", "seasonNumber", "createdAt"]
+    },
+    "Episode": {
+      "title": "Episode",
+      "description": "Individual episode with its own independent streaming and download URLs.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "description": "Parent content document ID." },
+        "seasonId": { "type": "string", "description": "Parent season document ID." },
+        "seasonNumber": { "type": "integer", "description": "Season number." },
+        "episodeNumber": { "type": "integer", "description": "Episode number." },
+        "episodeTitle": { "type": "string", "description": "Episode title." },
+        "episodePoster": { "type": "string", "description": "Optional episode thumbnail HTTPS URL." },
+        "episodeDescription": { "type": "string", "description": "Optional episode synopsis." },
+        "streamUrl": { "type": "string", "description": "Independent streaming URL for this episode." },
+        "downloadUrl": { "type": "string", "description": "Independent download URL for this episode." },
+        "downloadLinks": {
+          "type": "object",
+          "description": "Optional quality-to-URL map with keys among 360p, 480p, 720p, 1080p, 4K.",
+          "properties": {
+            "360p": { "type": "string" },
+            "480p": { "type": "string" },
+            "720p": { "type": "string" },
+            "1080p": { "type": "string" },
+            "4K": { "type": "string" }
+          }
+        },
+        "duration": { "type": "string", "description": "Optional episode runtime (e.g. '24m')." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["contentId", "seasonId", "seasonNumber", "episodeNumber", "episodeTitle", "streamUrl", "downloadUrl", "createdAt", "updatedAt"]
+    },
+    "SocialSettings": {
+      "title": "SocialSettings",
+      "description": "Official Instagram and Telegram URLs managed exclusively by Admin.",
+      "type": "object",
+      "properties": {
+        "instagramLink": { "type": "string", "description": "Official Instagram URL." },
+        "telegramLink": { "type": "string", "description": "Official Telegram URL." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["instagramLink", "telegramLink", "updatedAt"]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Per-user Continue Watching entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Content title." },
+        "posterUrl": { "type": "string", "description": "Poster image URL." },
+        "type": { "type": "string", "enum": ["movie", "anime", "web_series"], "description": "Content format type." },
+        "episodeId": { "type": "string", "description": "Last watched episode document ID (optional)." },
+        "episodeLabel": { "type": "string", "description": "Display label e.g. 'S1 E2' (optional)." },
+        "positionMs": { "type": "integer", "description": "Playback position in milliseconds." },
+        "durationMs": { "type": "integer", "description": "Total duration in milliseconds." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "title", "posterUrl", "type", "positionMs", "durationMs", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Personal member-to-member block entry stored under users/{uid}/blockedUsers/{blockedUid}.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string", "description": "Blocked member Firebase Auth UID matching doc ID." },
+        "blockedName": { "type": "string", "description": "Display name snapshot." },
+        "blockedUsername": { "type": "string", "description": "Username snapshot." },
+        "blockedAvatar": { "type": "string", "description": "Avatar URL or data URI snapshot (optional)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["blockedUid", "blockedName", "blockedUsername", "createdAt"]
+    },
+    "DirectChat": {
+      "title": "DirectChat",
+      "description": "1-to-1 chat thread metadata keyed by deterministic sorted uidA_uidB.",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array", "items": { "type": "string" }, "description": "Sorted array of exactly 2 participant UIDs." },
+        "lastMessage": { "type": "string", "description": "Preview of the latest message." },
+        "lastSenderId": { "type": "string", "description": "UID of the last message sender." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["participants", "lastMessage", "lastSenderId", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Immutable 1-to-1 message inside directChats/{chatId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "description": "Parent chat document ID." },
+        "participants": { "type": "array", "items": { "type": "string" }, "description": "Denormalized sorted pair of participant UIDs." },
+        "senderId": { "type": "string", "description": "Sender Firebase Auth UID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "senderAvatar": { "type": "string", "description": "Sender avatar URL or data URI (optional)." },
+        "receiverId": { "type": "string", "description": "Receiver Firebase Auth UID." },
+        "text": { "type": "string", "description": "Message text (1-1000 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["chatId", "participants", "senderId", "senderName", "receiverId", "text", "createdAt"]
+    },
+    "CommunityGroup": {
+      "title": "CommunityGroup",
+      "description": "Single shared FLIXORA community group metadata led exclusively by Admin (hbpoint9@gmail.com).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Group name." },
+        "description": { "type": "string", "description": "Group description." },
+        "announcement": { "type": "string", "description": "Pinned announcement from the Group Leader." },
+        "leaderEmail": { "type": "string", "description": "Leader email (hbpoint9@gmail.com)." },
+        "leaderUid": { "type": "string", "description": "Leader Firebase Auth UID." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["name", "description", "announcement", "leaderEmail", "updatedAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Immutable message in the shared FLIXORA community group chat.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Sender Firebase Auth UID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "senderUsername": { "type": "string", "description": "Sender username." },
+        "senderAvatar": { "type": "string", "description": "Sender avatar URL or data URI (optional)." },
+        "senderRole": { "type": "string", "enum": ["user", "admin"], "description": "Role badge ('admin' enforced only for verified Leader)." },
+        "text": { "type": "string", "description": "Message text (1-1000 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["senderId", "senderName", "senderUsername", "senderRole", "text", "createdAt"]
+    },
+    "ContentAuditLog": {
+      "title": "ContentAuditLog",
+      "description": "Immutable change history log for content, season, and episode uploads, edits, and deletes. Readable exclusively by hbpoint9@gmail.com.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "description": "Firebase Auth UID of the member making the change." },
+        "actorName": { "type": "string", "description": "Display name snapshot." },
+        "actorUsername": { "type": "string", "description": "Username snapshot." },
+        "actorAvatar": { "type": "string", "description": "Avatar URL or data URI snapshot (optional)." },
+        "actorRole": { "type": "string", "enum": ["owner", "editor"], "description": "Role of the actor." },
+        "action": { "type": "string", "enum": ["upload", "edit", "delete"], "description": "Action type performed." },
+        "targetType": { "type": "string", "enum": ["content", "season", "episode", "category"], "description": "Target entity type." },
+        "targetId": { "type": "string", "description": "Target Firestore document ID." },
+        "targetTitle": { "type": "string", "description": "Human-readable target title." },
+        "summary": { "type": "string", "description": "Short summary of the change." },
+        "changes": { "type": "array", "items": { "type": "string" }, "description": "Up to 20 human-readable field diff lines." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["actorUid", "actorName", "actorUsername", "actorRole", "action", "targetType", "targetId", "targetTitle", "summary", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Dynamic catalog category managed exclusively by hbpoint9@gmail.com.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Category display name (1-50 chars)." },
+        "sortOrder": { "type": "integer", "description": "Display order index (0-10000)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["name", "sortOrder", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public member profiles with blocked/role controls enforced by Admin."
+    },
+    "/users/{uid}/blockedUsers/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Personal member-to-member block list owned by {uid}."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique lowercase username claims."
+    },
+    "/content/{contentId}": {
+      "schema": { "$ref": "#/entities/MediaContent" },
+      "description": "Movies, Anime, Web Series catalog documents."
+    },
+    "/seasons/{seasonId}": {
+      "schema": { "$ref": "#/entities/Season" },
+      "description": "Season documents linked to parent content."
+    },
+    "/episodes/{episodeId}": {
+      "schema": { "$ref": "#/entities/Episode" },
+      "description": "Individual episode documents with independent stream and download URLs."
+    },
+    "/settings/social": {
+      "schema": { "$ref": "#/entities/SocialSettings" },
+      "description": "Official Instagram and Telegram social links."
+    },
+    "/users/{userId}/watchProgress/{contentId}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "Private Continue Watching history per user."
+    },
+    "/directChats/{chatId}": {
+      "schema": { "$ref": "#/entities/DirectChat" },
+      "description": "1-to-1 chat threads between two unblocked members."
+    },
+    "/directChats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Messages inside a 1-to-1 chat thread."
+    },
+    "/communityGroup/main": {
+      "schema": { "$ref": "#/entities/CommunityGroup" },
+      "description": "Shared community group metadata led by hbpoint9@gmail.com."
+    },
+    "/communityGroup/main/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Shared community group chat messages."
+    },
+    "/contentAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ContentAuditLog" },
+      "description": "Immutable content change logs readable strictly by hbpoint9@gmail.com."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Dynamic catalog categories readable by all signed-in members and managed exclusively by hbpoint9@gmail.com."
+    }
+  }
+}
