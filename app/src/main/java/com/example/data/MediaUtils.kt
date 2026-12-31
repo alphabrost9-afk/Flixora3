@@ -45,16 +45,29 @@ data class ResolvedPlayback(
     val directStreamUrl: String,
     val embedUrl: String,
     val preferWebPlayer: Boolean,
-    val youtubeVideoId: String? = null
+    val youtubeVideoId: String? = null,
+    val isBunnyStream: Boolean = false
 )
 
 /**
- * Resolves any authorized HTTP/HTTPS streaming URL (direct MP4/HLS, Google Drive,
- * YouTube, Vimeo, Dailymotion, or web embed page) so it plays cleanly inside Flixora.
+ * Resolves any authorized HTTP/HTTPS streaming URL (direct MP4/HLS, Bunny Stream,
+ * Google Drive, YouTube, Vimeo, Dailymotion, or web embed page) so it plays cleanly inside Flixora.
  */
 fun resolvePlaybackSource(rawUrl: String): ResolvedPlayback {
     val trimmed = rawUrl.trim()
     val lower = trimmed.lowercase(Locale.US)
+
+    // Bunny Stream (player.mediadelivery.net / iframe.mediadelivery.net / video.bunnycdn.com)
+    val bunnyEmbed = extractBunnyEmbedUrl(trimmed)
+    if (!bunnyEmbed.isNullOrBlank()) {
+        return ResolvedPlayback(
+            originalUrl = trimmed,
+            directStreamUrl = trimmed,
+            embedUrl = bunnyEmbed,
+            preferWebPlayer = true,
+            isBunnyStream = true
+        )
+    }
 
     // Google Drive share/view/open links
     if (lower.contains("drive.google.com")) {
@@ -131,6 +144,90 @@ fun resolvePlaybackSource(rawUrl: String): ResolvedPlayback {
         embedUrl = trimmed,
         preferWebPlayer = true
     )
+}
+
+/**
+ * Normalizes Bunny Stream embed/play URLs while keeping existing query params (such as signed
+ * `token` and `expires`) intact and applying parameters suited for Flixora's custom controls.
+ */
+fun extractBunnyEmbedUrl(rawUrl: String): String? {
+    val parsed = try {
+        Uri.parse(rawUrl.trim())
+    } catch (_: Exception) {
+        return null
+    }
+    val host = parsed.host?.lowercase(Locale.US) ?: return null
+    val isBunnyHost = host == "player.mediadelivery.net" ||
+        host == "iframe.mediadelivery.net" ||
+        host == "video.bunnycdn.com"
+    if (!isBunnyHost) return null
+
+    val segments = parsed.pathSegments
+    if (segments.size < 3) return null
+    val route = segments[0].lowercase(Locale.US)
+    if (route != "embed" && route != "play") return null
+    val libraryId = segments[1]
+    val videoId = segments[2]
+    if (libraryId.isBlank() || videoId.isBlank()) return null
+
+    val targetHost = if (host == "video.bunnycdn.com") "player.mediadelivery.net" else host
+    val managedKeys = setOf(
+        "autoplay",
+        "preload",
+        "playsinline",
+        "showspeed",
+        "showheatmap",
+        "rememberposition",
+        "controls",
+        "muted"
+    )
+    val builder = Uri.Builder()
+        .scheme("https")
+        .authority(targetHost)
+        .appendPath("embed")
+        .appendPath(libraryId)
+        .appendPath(videoId)
+
+    parsed.queryParameterNames.forEach { key ->
+        if (key.lowercase(Locale.US) !in managedKeys) {
+            parsed.getQueryParameters(key).forEach { value ->
+                builder.appendQueryParameter(key, value)
+            }
+        }
+    }
+
+    builder
+        .appendQueryParameter("autoplay", "true")
+        .appendQueryParameter("muted", "false")
+        .appendQueryParameter("preload", "true")
+        .appendQueryParameter("playsinline", "true")
+        .appendQueryParameter("showSpeed", "false")
+        .appendQueryParameter("showHeatmap", "false")
+        .appendQueryParameter("rememberPosition", "false")
+        .appendQueryParameter("controls", "false")
+
+    return builder.build().toString()
+}
+
+fun appendBunnyStartTime(embedUrl: String, startPositionMs: Long): String {
+    val startSeconds = (startPositionMs / 1000L).toInt()
+    if (startSeconds <= 1) return embedUrl
+    return try {
+        val parsed = Uri.parse(embedUrl)
+        val builder = parsed.buildUpon().clearQuery()
+        parsed.queryParameterNames.forEach { key ->
+            val lower = key.lowercase(Locale.US)
+            if (lower != "t" && lower != "start") {
+                parsed.getQueryParameters(key).forEach { value ->
+                    builder.appendQueryParameter(key, value)
+                }
+            }
+        }
+        builder.appendQueryParameter("t", "${startSeconds}s")
+        builder.build().toString()
+    } catch (_: Exception) {
+        embedUrl
+    }
 }
 
 private fun extractYouTubeId(url: String): String? {

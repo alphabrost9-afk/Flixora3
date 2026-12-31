@@ -18,8 +18,12 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,15 +39,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,15 +66,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +89,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -83,12 +100,19 @@ import androidx.media3.ui.PlayerView
 import com.example.data.findActivity
 import com.example.data.resolveDownloadOptions
 import com.example.data.resolvePlaybackSource
+import com.example.ui.components.BunnyStreamController
+import com.example.ui.components.BunnyStreamWebPlayer
+import com.example.ui.components.FlixoraFullscreenControlsOverlay
 import com.example.ui.components.FlixoraGradientButton
+import com.example.ui.components.FlixoraPlayerControlDeck
+import com.example.ui.components.FlixoraPlayerOptionsSheet
+import com.example.ui.components.PlayerControlState
 import com.example.ui.theme.FlixoraBg
 import com.example.ui.theme.FlixoraBorder
 import com.example.ui.theme.FlixoraCyan
 import com.example.ui.theme.FlixoraCyanLight
 import com.example.ui.theme.FlixoraError
+import com.example.ui.theme.FlixoraPurple
 import com.example.ui.theme.FlixoraSurface
 import com.example.ui.theme.FlixoraTextPrimary
 import com.example.ui.theme.FlixoraTextSecondary
@@ -99,6 +123,13 @@ import kotlinx.coroutines.delay
 private enum class PlayerMode {
     NATIVE_EXO,
     WEB_PLAYER
+}
+
+private enum class GestureFeedback {
+    PLAY,
+    PAUSE,
+    REWIND_10,
+    FORWARD_10
 }
 
 @OptIn(UnstableApi::class)
@@ -126,6 +157,31 @@ fun VideoPlayerScreen(
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showVolumeSlider by remember { mutableStateOf(false) }
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var showFullscreenControls by remember { mutableStateOf(false) }
+    var fullscreenInteractionTick by remember { mutableIntStateOf(0) }
+    var gestureFeedback by remember { mutableStateOf<GestureFeedback?>(null) }
+    var gestureTick by remember { mutableIntStateOf(0) }
+    var videoWidthPx by remember { mutableIntStateOf(1) }
+    var bunnyReloadToken by remember { mutableIntStateOf(0) }
+    var lastNonZeroVolume by remember { mutableIntStateOf(100) }
+
+    val bunnyController = remember(playback.streamUrl) { BunnyStreamController() }
+    var controlState by remember(playback.streamUrl) {
+        mutableStateOf(
+            PlayerControlState(
+                isReady = false,
+                isPlaying = false,
+                isBuffering = true,
+                currentTimeSec = (playback.startPositionMs / 1000.0).coerceAtLeast(0.0)
+            )
+        )
+    }
+
+    val useBunnyCustomControls = playerMode == PlayerMode.WEB_PLAYER && resolved.isBunnyStream
+    val usesCustomControlDeck = useBunnyCustomControls || playerMode == PlayerMode.NATIVE_EXO
+
     val downloadOptions = remember(playback.downloadUrl, playback.downloadLinks) {
         resolveDownloadOptions(playback.downloadUrl, playback.downloadLinks)
     }
@@ -150,6 +206,7 @@ fun VideoPlayerScreen(
         customViewCallback?.onCustomViewHidden()
         customFullscreenView = null
         customViewCallback = null
+        showFullscreenControls = false
         isFullscreen = false
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
@@ -165,7 +222,24 @@ fun VideoPlayerScreen(
     LaunchedEffect(inImmersiveFullscreen, activity) {
         activity?.setSystemBarsHidden(inImmersiveFullscreen)
         if (inImmersiveFullscreen) {
+            showFullscreenControls = false
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    // Auto-hide fullscreen controls after 3.5s while video is playing
+    LaunchedEffect(inImmersiveFullscreen, showFullscreenControls, fullscreenInteractionTick, controlState.isPlaying) {
+        if (inImmersiveFullscreen && showFullscreenControls && controlState.isPlaying) {
+            delay(3500L)
+            showFullscreenControls = false
+        }
+    }
+
+    // Clear tap/double-tap feedback indicator smoothly
+    LaunchedEffect(gestureTick) {
+        if (gestureFeedback != null) {
+            delay(650L)
+            gestureFeedback = null
         }
     }
 
@@ -192,7 +266,22 @@ fun VideoPlayerScreen(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                isBuffering = state == Player.STATE_BUFFERING
+                val buffering = state == Player.STATE_BUFFERING
+                isBuffering = buffering
+                val ready = state == Player.STATE_READY || state == Player.STATE_ENDED
+                val dur = exoPlayer?.duration?.takeIf { it > 0L }?.div(1000.0) ?: 0.0
+                val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L)?.div(1000.0) ?: 0.0
+                controlState = controlState.copy(
+                    isReady = ready,
+                    isBuffering = buffering,
+                    currentTimeSec = pos,
+                    durationSec = if (dur > 0.0) dur else controlState.durationSec,
+                    isPlaying = exoPlayer?.isPlaying ?: false
+                )
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                controlState = controlState.copy(isPlaying = isPlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -216,14 +305,24 @@ fun VideoPlayerScreen(
         }
     }
 
-    DisposableEffect(activity) {
-        onDispose {
-            activity?.setSystemBarsHidden(false)
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    // Keep ExoPlayer progress & volume synced into the shared Flixora control state
+    LaunchedEffect(exoPlayer) {
+        while (exoPlayer != null) {
+            val durMs = exoPlayer.duration
+            val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            controlState = controlState.copy(
+                currentTimeSec = posMs / 1000.0,
+                durationSec = if (durMs > 0L) durMs / 1000.0 else controlState.durationSec,
+                bufferedPercent = exoPlayer.bufferedPercentage.toFloat().coerceIn(0f, 100f),
+                isPlaying = exoPlayer.isPlaying,
+                isReady = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_ENDED,
+                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            )
+            delay(400L)
         }
     }
 
-    // Periodically persist watch progress for Continue Watching rail
+    // Periodically persist watch progress for Continue Watching (ExoPlayer + Bunny Stream)
     LaunchedEffect(exoPlayer) {
         while (exoPlayer != null) {
             delay(15_000L)
@@ -233,8 +332,157 @@ fun VideoPlayerScreen(
         }
     }
 
+    val latestControlState by rememberUpdatedState(controlState)
+    LaunchedEffect(useBunnyCustomControls) {
+        while (useBunnyCustomControls) {
+            delay(15_000L)
+            val s = latestControlState
+            if (s.isPlaying && s.durationSec > 0.0 && s.currentTimeSec > 1.0) {
+                viewModel.savePlaybackProgress(
+                    playback = playback,
+                    positionMs = (s.currentTimeSec * 1000.0).toLong(),
+                    durationMs = (s.durationSec * 1000.0).toLong()
+                )
+            }
+        }
+    }
+
+    DisposableEffect(useBunnyCustomControls, playback.contentId) {
+        onDispose {
+            if (useBunnyCustomControls) {
+                val s = latestControlState
+                if (s.durationSec > 0.0 && s.currentTimeSec > 1.0) {
+                    viewModel.savePlaybackProgress(
+                        playback = playback,
+                        positionMs = (s.currentTimeSec * 1000.0).toLong(),
+                        durationMs = (s.durationSec * 1000.0).toLong()
+                    )
+                }
+            }
+        }
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.setSystemBarsHidden(false)
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Unified real action callbacks wired to Bunny Stream player.js OR Media3 ExoPlayer
+    val onTogglePlayPause: () -> Unit = {
+        val nextPlaying = !controlState.isPlaying
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+        } else if (useBunnyCustomControls) {
+            if (controlState.isPlaying) bunnyController.pause() else bunnyController.play()
+            controlState = controlState.copy(isPlaying = nextPlaying)
+        }
+        gestureFeedback = if (nextPlaying) GestureFeedback.PLAY else GestureFeedback.PAUSE
+        gestureTick++
+    }
+
+    val onSeekTo: (Double) -> Unit = { targetSec ->
+        val safeTarget = if (controlState.durationSec > 0.0) {
+            targetSec.coerceIn(0.0, controlState.durationSec)
+        } else {
+            targetSec.coerceAtLeast(0.0)
+        }
+        controlState = controlState.copy(currentTimeSec = safeTarget)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.seekTo((safeTarget * 1000.0).toLong())
+        } else if (useBunnyCustomControls) {
+            bunnyController.seekTo(safeTarget)
+        }
+    }
+
+    val onSeekBy: (Double) -> Unit = { deltaSec ->
+        val base = controlState.currentTimeSec
+        val target = if (controlState.durationSec > 0.0) {
+            (base + deltaSec).coerceIn(0.0, controlState.durationSec)
+        } else {
+            (base + deltaSec).coerceAtLeast(0.0)
+        }
+        controlState = controlState.copy(currentTimeSec = target)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.seekTo((target * 1000.0).toLong())
+        } else if (useBunnyCustomControls) {
+            bunnyController.seekBy(deltaSec)
+        }
+        gestureFeedback = if (deltaSec < 0) GestureFeedback.REWIND_10 else GestureFeedback.FORWARD_10
+        gestureTick++
+    }
+
+    val onVolumeChange: (Int) -> Unit = { percent ->
+        val clamped = percent.coerceIn(0, 100)
+        if (clamped > 0) lastNonZeroVolume = clamped
+        val muted = clamped == 0
+        controlState = controlState.copy(volume = clamped, isMuted = muted)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.volume = clamped / 100f
+        } else if (useBunnyCustomControls) {
+            bunnyController.setVolume(clamped)
+        }
+    }
+
+    val onSetMuted: (Boolean) -> Unit = { muted ->
+        val restoredVol = if (!muted && controlState.volume <= 0) lastNonZeroVolume.coerceAtLeast(50) else controlState.volume
+        controlState = controlState.copy(isMuted = muted, volume = restoredVol)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.volume = if (muted) 0f else restoredVol / 100f
+        } else if (useBunnyCustomControls) {
+            bunnyController.setMuted(muted)
+            if (!muted) bunnyController.setVolume(restoredVol)
+        }
+    }
+
+    val onSetSpeed: (Float) -> Unit = { speed ->
+        val safe = speed.coerceIn(0.5f, 2.0f)
+        controlState = controlState.copy(playbackRate = safe)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.playbackParameters = PlaybackParameters(safe)
+        } else if (useBunnyCustomControls) {
+            bunnyController.setPlaybackRate(safe)
+        }
+    }
+
+    val onSetLoop: (Boolean) -> Unit = { loop ->
+        controlState = controlState.copy(isLooping = loop)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        } else if (useBunnyCustomControls) {
+            bunnyController.setLoop(loop)
+        }
+    }
+
+    val onReloadStream: () -> Unit = {
+        fatalError = null
+        isBuffering = true
+        controlState = controlState.copy(isReady = false, isBuffering = true)
+        if (playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null) {
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } else if (useBunnyCustomControls) {
+            bunnyReloadToken++
+        }
+    }
+
+    if (showOptionsSheet && usesCustomControlDeck) {
+        FlixoraPlayerOptionsSheet(
+            state = controlState,
+            onSpeedChange = onSetSpeed,
+            onLoopChange = onSetLoop,
+            onShowRemainingChange = { controlState = controlState.copy(showRemainingTime = it) },
+            onMuteChange = onSetMuted,
+            onReload = onReloadStream,
+            onDismiss = { showOptionsSheet = false }
+        )
+    }
+
     BackHandler {
-        if (inImmersiveFullscreen) {
+        if (showOptionsSheet) {
+            showOptionsSheet = false
+        } else if (inImmersiveFullscreen) {
             exitFullscreen()
         } else {
             closePlayer()
@@ -304,14 +552,15 @@ fun VideoPlayerScreen(
                 }
             }
 
-            // Video Area (Native ExoPlayer OR In-App WebView Player)
+            // Video Area (Native ExoPlayer OR Bunny Stream Player.js OR Generic In-App WebView Player)
             Box(
                 modifier = Modifier
                     .then(
                         if (inImmersiveFullscreen) Modifier.fillMaxSize()
                         else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                     )
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .onSizeChanged { videoWidthPx = it.width.coerceAtLeast(1) },
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -324,10 +573,7 @@ fun VideoPlayerScreen(
                     fatalError != null -> {
                         PlayerErrorCard(
                             message = fatalError.orEmpty(),
-                            onRetry = {
-                                fatalError = null
-                                isBuffering = true
-                            }
+                            onRetry = onReloadStream
                         )
                     }
                     playerMode == PlayerMode.NATIVE_EXO && exoPlayer != null -> {
@@ -335,11 +581,8 @@ fun VideoPlayerScreen(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
-                                    useController = true
+                                    useController = false
                                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    setFullscreenButtonClickListener {
-                                        isFullscreen = !isFullscreen
-                                    }
                                     layoutParams = FrameLayout.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -350,11 +593,40 @@ fun VideoPlayerScreen(
                                 if (playerView.player !== exoPlayer) {
                                     playerView.player = exoPlayer
                                 }
+                                playerView.useController = false
                                 playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             },
                             modifier = Modifier.fillMaxSize()
                         )
-                        if (isBuffering) {
+                        if (controlState.isBuffering) {
+                            CircularProgressIndicator(color = FlixoraCyanLight)
+                        }
+                    }
+                    useBunnyCustomControls -> {
+                        BunnyStreamWebPlayer(
+                            embedUrl = resolved.embedUrl,
+                            startPositionMs = playback.startPositionMs,
+                            reloadToken = bunnyReloadToken,
+                            controller = bunnyController,
+                            onStateUpdate = { transform ->
+                                val updated = transform(controlState)
+                                controlState = updated
+                                isBuffering = updated.isBuffering
+                            },
+                            onLoadError = { err -> fatalError = err },
+                            onShowCustomView = { view, callback ->
+                                customFullscreenView = view
+                                customViewCallback = callback
+                                isFullscreen = true
+                            },
+                            onHideCustomView = {
+                                customFullscreenView = null
+                                customViewCallback = null
+                                isFullscreen = false
+                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
+                        )
+                        if (controlState.isBuffering && !controlState.isReady) {
                             CircularProgressIndicator(color = FlixoraCyanLight)
                         }
                     }
@@ -381,6 +653,94 @@ fun VideoPlayerScreen(
                         }
                     }
                 }
+
+                // Transparent tap / double-tap gesture shield keeps Bunny Stream's default controls hidden
+                // in portrait mode and toggles Flixora's auto-hiding overlay in fullscreen.
+                if (usesCustomControlDeck && isValidHttp && fatalError == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(inImmersiveFullscreen, videoWidthPx) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (inImmersiveFullscreen) {
+                                            showFullscreenControls = !showFullscreenControls
+                                            fullscreenInteractionTick++
+                                        } else {
+                                            onTogglePlayPause()
+                                        }
+                                    },
+                                    onDoubleTap = { offset ->
+                                        if (offset.x < videoWidthPx * 0.45f) {
+                                            onSeekBy(-10.0)
+                                        } else if (offset.x > videoWidthPx * 0.55f) {
+                                            onSeekBy(10.0)
+                                        } else {
+                                            onTogglePlayPause()
+                                        }
+                                    }
+                                )
+                            }
+                            .testTag("player_gesture_overlay")
+                    )
+
+                    // Transient Center Feedback Badge for Tap / Double-Tap
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = gestureFeedback != null && !(inImmersiveFullscreen && showFullscreenControls),
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        gestureFeedback?.let { fb ->
+                            Column(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xAA0D0E1F))
+                                    .border(1.dp, FlixoraCyan.copy(alpha = 0.6f), CircleShape)
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                val icon = when (fb) {
+                                    GestureFeedback.PLAY -> Icons.Rounded.PlayArrow
+                                    GestureFeedback.PAUSE -> Icons.Rounded.Pause
+                                    GestureFeedback.REWIND_10 -> Icons.Rounded.Replay10
+                                    GestureFeedback.FORWARD_10 -> Icons.Rounded.Forward10
+                                }
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = FlixoraCyanLight,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                if (fb == GestureFeedback.REWIND_10 || fb == GestureFeedback.FORWARD_10) {
+                                    Text(
+                                        text = if (fb == GestureFeedback.REWIND_10) "-10s" else "+10s",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = FlixoraTextPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Auto-hiding sleek controls overlay in Fullscreen mode
+                    if (inImmersiveFullscreen && customFullscreenView == null) {
+                        FlixoraFullscreenControlsOverlay(
+                            visible = showFullscreenControls,
+                            title = playback.title,
+                            subtitle = playback.subtitle,
+                            state = controlState,
+                            onBack = exitFullscreen,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onRewind10 = { onSeekBy(-10.0) },
+                            onForward10 = { onSeekBy(10.0) },
+                            onSeekTo = onSeekTo,
+                            onToggleMute = { onSetMuted(!controlState.isMuted) },
+                            onMoreOptions = { showOptionsSheet = true },
+                            onExitFullscreen = exitFullscreen,
+                            onInteraction = { fullscreenInteractionTick++ }
+                        )
+                    }
+                }
             }
 
             if (!inImmersiveFullscreen) {
@@ -389,73 +749,109 @@ fun VideoPlayerScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .background(FlixoraBg)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Streaming Options",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = FlixoraTextPrimary
+                    // Dedicated Custom Flixora Playback Controls Section directly below the video
+                    if (usesCustomControlDeck && isValidHttp && fatalError == null) {
+                        FlixoraPlayerControlDeck(
+                            state = controlState,
+                            isFullscreen = inImmersiveFullscreen,
+                            showVolumeSlider = showVolumeSlider,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onRewind10 = { onSeekBy(-10.0) },
+                            onForward10 = { onSeekBy(10.0) },
+                            onSeekTo = onSeekTo,
+                            onToggleVolumeSlider = { showVolumeSlider = !showVolumeSlider },
+                            onVolumeChange = onVolumeChange,
+                            onToggleMute = { onSetMuted(!controlState.isMuted) },
+                            onMoreOptions = { showOptionsSheet = true },
+                            onToggleFullscreen = { isFullscreen = true }
                         )
-                        Surface(
-                            color = FlixoraSurface,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.border(1.dp, FlixoraCyan.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                    }
+
+                    // Streaming Options Section directly below custom controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (playerMode == PlayerMode.NATIVE_EXO) "Native HD Player" else "In-App Web Player",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = FlixoraCyanLight,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                text = "Streaming Options",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FlixoraTextPrimary
+                            )
+                            Surface(
+                                color = FlixoraSurface,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    FlixoraCyan.copy(alpha = 0.5f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = if (playerMode == PlayerMode.NATIVE_EXO) "Native HD Player" else "In-App Web Player",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FlixoraCyanLight,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = statusNote ?: "Direct MP4/HLS links use the Native Player; YouTube, Google Drive, Vimeo, and web stream pages play right inside the In-App Web Player.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FlixoraTextSecondary
+                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                fatalError = null
+                                isBuffering = true
+                                statusNote = null
+                                showVolumeSlider = false
+                                controlState = controlState.copy(isReady = false, isBuffering = true)
+                                playerMode = if (playerMode == PlayerMode.NATIVE_EXO) {
+                                    PlayerMode.WEB_PLAYER
+                                } else {
+                                    PlayerMode.NATIVE_EXO
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("switch_player_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = if (playerMode == PlayerMode.NATIVE_EXO) Icons.Rounded.Language else Icons.Rounded.PlayCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = if (playerMode == PlayerMode.NATIVE_EXO) "Switch to In-App Web Player" else "Try Native ExoPlayer",
+                                maxLines = 1
                             )
                         }
-                    }
 
-                    Text(
-                        text = statusNote ?: "Direct MP4/HLS links use the Native Player; YouTube, Google Drive, Vimeo, and web stream pages play right inside the In-App Web Player.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FlixoraTextSecondary
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            fatalError = null
-                            isBuffering = true
-                            statusNote = null
-                            playerMode = if (playerMode == PlayerMode.NATIVE_EXO) {
-                                PlayerMode.WEB_PLAYER
-                            } else {
-                                PlayerMode.NATIVE_EXO
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("switch_player_mode_button")
-                    ) {
-                        Icon(
-                            imageVector = if (playerMode == PlayerMode.NATIVE_EXO) Icons.Rounded.Language else Icons.Rounded.PlayCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            text = if (playerMode == PlayerMode.NATIVE_EXO) "Switch to In-App Web Player" else "Try Native ExoPlayer",
-                            maxLines = 1
-                        )
-                    }
-
-                    if (downloadOptions.isNotEmpty()) {
-                        FlixoraGradientButton(
-                            text = "Download",
-                            icon = Icons.Rounded.Download,
-                            onClick = { showQualityDialog = true },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            testTag = "player_download_button"
-                        )
+                        if (downloadOptions.isNotEmpty()) {
+                            FlixoraGradientButton(
+                                text = "Download",
+                                icon = Icons.Rounded.Download,
+                                onClick = { showQualityDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                testTag = "player_download_button"
+                            )
+                        }
                     }
                 }
             }
